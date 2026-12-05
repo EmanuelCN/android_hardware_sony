@@ -1,0 +1,5 @@
+type vendor_hal_dspmanager_aidlservice, hal_service_type, service_manager_type;
+
+# AIDL display color/postproc HAL of the SM8750 display stack (from sepolicy_vndr/sm8750)
+type vendor_hal_display_color_aidl_service, hal_service_type, protected_service, service_manager_type;
+type vendor_hal_display_aiqe_aidl_service, hal_service_type, protected_service, service_manager_type;

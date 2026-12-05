@@ -1,0 +1,9 @@
+# AIDL display color/postproc HAL of the SM8750 display stack (from sepolicy_vndr/sm8750)
+hal_attribute_service(vendor_hal_display_color, vendor_hal_display_color_aidl_service)
+binder_call(vendor_hal_display_color_server, servicemanager)
+hal_client_domain(platform_app, vendor_hal_display_color)
+
+# AIDL display AIQE HAL served by the SM8750 composer
+hal_attribute_service(vendor_hal_display_aiqe, vendor_hal_display_aiqe_aidl_service)
+binder_call(vendor_hal_display_aiqe_client, vendor_hal_display_aiqe_server)
+hal_server_domain(hal_graphics_composer_default, vendor_hal_display_aiqe)
