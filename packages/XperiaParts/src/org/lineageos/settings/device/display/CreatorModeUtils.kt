@@ -39,19 +39,25 @@ class CreatorModeUtils(private val context: Context) {
         get() = Settings.Secure.getInt(context.contentResolver, CREATOR_MODE_ENABLE, 0) != 0
 
     fun setMode(enabled: Boolean) {
-        semcDisplay.setSsppColorMode(if (enabled) 0 else 1)
-        colorDisplayManager.setColorMode(if (enabled) 0 else 3)
-        semcDisplay.setColorMode(if (enabled) 0 else 1)
+        applyMode(enabled, updateDisplayColorMode = true)
 
         Settings.Secure.putInt(context.contentResolver, CREATOR_MODE_ENABLE, if (enabled) 1 else 0)
+    }
+
+    private fun applyMode(enabled: Boolean, updateDisplayColorMode: Boolean) {
+        semcDisplay.setSsppColorMode(if (enabled) 0 else 1)
+        if (updateDisplayColorMode) {
+            colorDisplayManager.setColorMode(if (enabled) 0 else 3)
+        }
+        semcDisplay.setColorMode(if (enabled) 0 else 1)
     }
 
     fun initialize() {
         Log.e(TAG, "Creator Mode controller setup")
 
-        // Don't apply anything if the setting is disabled
         if (isEnabled) {
-            setMode(true)
+            // Android already restores the user's saved display color mode.
+            applyMode(true, updateDisplayColorMode = false)
         }
     }
 
