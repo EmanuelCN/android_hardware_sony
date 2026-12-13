@@ -200,6 +200,10 @@ class Vibrator : public BnVibrator {
                                           uint32_t* outTimeMs, uint32_t* outVolLevel,
                                           std::string* outEffectQueue);
     ndk::ScopedAStatus getPrimitiveDetails(CompositePrimitive primitive, uint32_t* outEffectIndex);
+    // Reads the wavetable effect durations from the driver if they are not loaded yet.
+    void loadEffectDurationsLocked();
+    // Duration of wavetable effect |effectIndex|; false if the wavetable has no such effect.
+    bool getEffectDuration(uint32_t effectIndex, uint32_t* outDurationMs);
     ndk::ScopedAStatus setEffectQueue(const std::string& effectQueue);
     ndk::ScopedAStatus performEffect(Effect effect, EffectStrength strength,
                                      const std::shared_ptr<IVibratorCallback>& callback,
@@ -225,6 +229,7 @@ class Vibrator : public BnVibrator {
     std::array<uint32_t, 2> mClickEffectVol;
     std::array<uint32_t, 2> mLongEffectVol;
     std::vector<uint32_t> mEffectDurations;
+    std::mutex mEffectDurationsMutex;
     std::future<void> mAsyncHandle;
     int32_t mCompositionSizeMax;
     struct pcm* mHapticPcm;

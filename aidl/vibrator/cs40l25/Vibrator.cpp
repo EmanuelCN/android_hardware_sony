@@ -213,7 +213,6 @@ Vibrator::Vibrator(std::unique_ptr<HwApi> hwapi, std::unique_ptr<HwCal> hwcal)
     int32_t longFreqencyShift;
     uint32_t calVer;
     uint32_t caldata;
-    uint32_t effectCount;
 
     if (!mHwApi->setState(true)) {
         ALOGE("Failed to set state (%d): %s", errno, strerror(errno));
@@ -267,14 +266,9 @@ Vibrator::Vibrator(std::unique_ptr<HwApi> hwapi, std::unique_ptr<HwCal> hwcal)
         mHwCal->getLongVolLevels(&mLongEffectVol);
     }
 
-    mHwApi->getEffectCount(&effectCount);
-    mEffectDurations.resize(effectCount);
-    for (size_t effectIndex = 0; effectIndex < effectCount; effectIndex++) {
-        mHwApi->setEffectIndex(effectIndex);
-        uint32_t effectDuration;
-        if (mHwApi->getEffectDuration(&effectDuration)) {
-            mEffectDurations[effectIndex] = std::ceil(effectDuration / EFFECT_FREQUENCY_KHZ);
-        }
+    {
+        const std::scoped_lock<std::mutex> lock(mEffectDurationsMutex);
+        loadEffectDurationsLocked();
     }
 
     mHwApi->setClabEnable(true);
@@ -419,13 +413,24 @@ ndk::ScopedAStatus Vibrator::getCompositionSizeMax(int32_t* maxSize) {
 }
 
 ndk::ScopedAStatus Vibrator::getSupportedPrimitives(std::vector<CompositePrimitive>* supported) {
-    *supported = {
-            CompositePrimitive::NOOP,       CompositePrimitive::CLICK,
-            CompositePrimitive::THUD,       CompositePrimitive::SPIN,
-            CompositePrimitive::QUICK_RISE, CompositePrimitive::SLOW_RISE,
-            CompositePrimitive::QUICK_FALL, CompositePrimitive::LIGHT_TICK,
-            CompositePrimitive::LOW_TICK,
+    static constexpr CompositePrimitive kPrimitives[] = {
+            CompositePrimitive::CLICK,      CompositePrimitive::THUD,
+            CompositePrimitive::SPIN,       CompositePrimitive::QUICK_RISE,
+            CompositePrimitive::SLOW_RISE,  CompositePrimitive::QUICK_FALL,
+            CompositePrimitive::LIGHT_TICK, CompositePrimitive::LOW_TICK,
     };
+
+    // Only advertise primitives that exist in the loaded wavetable.
+    supported->clear();
+    supported->push_back(CompositePrimitive::NOOP);
+    for (auto primitive : kPrimitives) {
+        uint32_t effectIndex;
+        uint32_t durationMs;
+        if (getPrimitiveDetails(primitive, &effectIndex).isOk() &&
+            getEffectDuration(effectIndex, &durationMs)) {
+            supported->push_back(primitive);
+        }
+    }
     return ndk::ScopedAStatus::ok();
 }
 
@@ -440,7 +445,11 @@ ndk::ScopedAStatus Vibrator::getPrimitiveDuration(CompositePrimitive primitive,
             return status;
         }
 
-        *durationMs = mEffectDurations[effectIndex];
+        uint32_t effectDurationMs;
+        if (!getEffectDuration(effectIndex, &effectDurationMs)) {
+            return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+        }
+        *durationMs = effectDurationMs;
     } else {
         *durationMs = 0;
     }
@@ -494,12 +503,17 @@ ndk::ScopedAStatus Vibrator::compose(const std::vector<CompositeEffect>& composi
                 return status;
             }
 
+            uint32_t effectDurationMs;
+            if (!getEffectDuration(effectIndex, &effectDurationMs)) {
+                return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+            }
+
             effectBuilder << effectIndex << "." << intensityToVolLevel(e.scale, effectIndex) << ",";
 
 #ifdef USE_EFFECT_DURATION_POLLING
             {
                 const std::scoped_lock<std::mutex> lock(mTotalDurationMutex);
-                mTotalDuration += mEffectDurations[effectIndex];
+                mTotalDuration += effectDurationMs;
             }
 #endif  // USE_EFFECT_DURATION_POLLING
         }
@@ -982,8 +996,11 @@ binder_status_t Vibrator::dump(int fd, const char** args, uint32_t numArgs) {
             mLongEffectVol[1]);
 
     dprintf(fd, "  Effect Durations:");
-    for (auto d : mEffectDurations) {
-        dprintf(fd, " %" PRIu32, d);
+    {
+        const std::scoped_lock<std::mutex> lock(mEffectDurationsMutex);
+        for (auto d : mEffectDurations) {
+            dprintf(fd, " %" PRIu32, d);
+        }
     }
     dprintf(fd, "\n");
 
@@ -1049,8 +1066,13 @@ ndk::ScopedAStatus Vibrator::getSimpleDetails(Effect effect, EffectStrength stre
             return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
     }
 
+    uint32_t effectDurationMs;
+    if (!getEffectDuration(effectIndex, &effectDurationMs)) {
+        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+    }
+
     volLevel = intensityToVolLevel(intensity, effectIndex);
-    timeMs = mEffectDurations[effectIndex] + MAX_COLD_START_LATENCY_MS;
+    timeMs = effectDurationMs + MAX_COLD_START_LATENCY_MS;
 
 #ifdef USE_EFFECT_DURATION_POLLING
     {
@@ -1119,6 +1141,42 @@ ndk::ScopedAStatus Vibrator::getCompoundDetails(Effect effect, EffectStrength st
     *outEffectQueue = effectBuilder.str();
 
     return ndk::ScopedAStatus::ok();
+}
+
+void Vibrator::loadEffectDurationsLocked() {
+    uint32_t effectCount = 0;
+
+    if (!mHwApi->getEffectCount(&effectCount) || effectCount == 0) {
+        // The driver loads the firmware and wavetable asynchronously after probe.
+        ALOGW("Wavetable not loaded yet (effect count %" PRIu32 ")", effectCount);
+        return;
+    }
+
+    std::vector<uint32_t> durations(effectCount);
+    for (uint32_t effectIndex = 0; effectIndex < effectCount; effectIndex++) {
+        mHwApi->setEffectIndex(effectIndex);
+        uint32_t effectDuration;
+        if (mHwApi->getEffectDuration(&effectDuration)) {
+            durations[effectIndex] = std::ceil(effectDuration / EFFECT_FREQUENCY_KHZ);
+        }
+    }
+    mEffectDurations = std::move(durations);
+    ALOGI("Loaded %" PRIu32 " wavetable effect durations", effectCount);
+}
+
+bool Vibrator::getEffectDuration(uint32_t effectIndex, uint32_t* outDurationMs) {
+    const std::scoped_lock<std::mutex> lock(mEffectDurationsMutex);
+
+    if (mEffectDurations.empty()) {
+        loadEffectDurationsLocked();
+    }
+    if (effectIndex >= mEffectDurations.size()) {
+        ALOGE("Effect %" PRIu32 " not in wavetable (%zu effects)", effectIndex,
+              mEffectDurations.size());
+        return false;
+    }
+    *outDurationMs = mEffectDurations[effectIndex];
+    return true;
 }
 
 ndk::ScopedAStatus Vibrator::getPrimitiveDetails(CompositePrimitive primitive,
