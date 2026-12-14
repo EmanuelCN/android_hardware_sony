@@ -1,0 +1,3 @@
+# The PDX256 QWES worker holds a wake lock while processing requests.
+allow vendor_ssgtzd self:capability2 { block_suspend wake_alarm };
+allow vendor_ssgtzd sysfs_wake_lock:file { append open };
