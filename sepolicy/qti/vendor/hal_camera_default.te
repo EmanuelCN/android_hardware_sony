@@ -1,4 +1,5 @@
 hal_client_domain(hal_camera_default, hal_configstore)
+hal_client_domain(hal_camera_default, hal_light)
 hal_client_domain(hal_camera_default, vendor_hal_qspmhal)
 
 binder_call(hal_camera_default, system_server)
@@ -19,6 +20,8 @@ allow hal_camera_default vendor_camera_data_file:fifo_file create_file_perms;
 
 allow hal_camera_default sysfs_camera:file rw_file_perms;
 allow hal_camera_default sysfs_torch_brightness:file rw_file_perms;
+allow hal_camera_default vendor_sysfs_battery_supply:dir search;
+allow hal_camera_default vendor_sysfs_battery_supply:file { open read };
 allow hal_camera_default vendor_sysfs_graphics:file rw_file_perms;
 allow hal_camera_default vendor_sysfs_kgsl:file r_file_perms;
 
